@@ -8,10 +8,10 @@
 
 ## 自查
 
-- [ ] `npm test` 通过（64 项）
-- [ ] 没有提交真实 QQ 号、群号、token、`secrets.json`、本机路径或任何 `.dsh` / AstrBot `data` 内容
+- [ ] `npm test` 通过（77 项），视觉相关改动已跑 `npm run test:vision`（3 项）
+- [ ] 没有提交真实 QQ 号、群号、token、`secrets.json`、本机路径或任何 `.dsh` / NapCat 运行数据
 - [ ] 新增行为带测试
-- [ ] `lib/` 与 `astrbot_plugin_dsh/` 的协议字段仍然一致
+- [ ] 默认配置 `cordis.patch.yml` 保持空白占位符与保守开关
 
 ## 对隐私边界的影响
 

@@ -1,7 +1,7 @@
 {
   "name": "dsh-qq-persona",
-  "version": "0.11.1",
-  "description": "QQ private-chat persona bridge for DeepSeek Harness, with per-contact memory, recovery cards and a sealed journal.",
+  "version": "2.0.0",
+  "description": "Direct NapCat (OneBot v11) QQ persona plugin for DeepSeek Harness with isolated private/group memory, master control commands, reminders, local dashboard, and scenario model overrides.",
   "license": "MIT",
   "author": "userlindong",
   "contributors": [
@@ -11,28 +11,36 @@
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
-    "./pure": "./lib/pure.js",
+    "./onebot": "./lib/onebot.js",
+    "./commands": "./lib/commands.js",
+    "./media": "./lib/media.js",
+    "./prompt": "./lib/prompt.js",
+    "./tools": "./lib/tools.js",
+    "./maintenance": "./lib/maintenance.js",
     "./persona": "./lib/persona.js",
     "./memory": "./lib/memory.js",
     "./continuity": "./lib/continuity.js",
     "./qzone": "./lib/qzone.js",
+    "./reminders": "./lib/reminders.js",
+    "./dashboard": "./lib/dashboard.js",
     "./stickers": "./lib/stickers.js",
+    "./group": "./lib/group.js",
     "./package.json": "./package.json"
   },
   "engines": {
     "node": ">=22.13"
   },
   "scripts": {
-    "test": "node test/persona.test.js && node test/pure.test.js && node test/fetchfile.test.js && node test/memory.test.js && node test/qzone.test.js && node test/stickers.test.js && node test/continuity.test.js && node test/context.test.js",
+    "test": "node test/persona.test.js && node test/memory.test.js && node test/qzone.test.js && node test/stickers.test.js && node test/sticker-library.test.js && node test/continuity.test.js && node test/conversation.test.js && node test/proactive.test.js && node test/journal-recall.test.js && node test/onebot.test.js && node test/commands.test.js && node test/reminders.test.js && node test/dashboard.test.js && node test/context.test.js && node test/group.test.js",
+    "test:vision": "python test/vision_test.py",
     "memory": "node scripts/memory-cli.mjs"
   },
   "files": [
     "lib",
     "scripts",
     "templates",
-    "docs/continuity-template.md",
+    "docs",
     "examples",
-    "astrbot_plugin_dsh",
     "cordis.patch.yml",
     "README.md",
     "README.en.md",
@@ -45,8 +53,6 @@
     "dsh",
     "dsh-plugin",
     "deepseek-harness",
-    "astrbot",
-    "astrbot-plugin",
     "onebot",
     "napcat",
     "qq",

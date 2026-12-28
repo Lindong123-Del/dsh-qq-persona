@@ -5,7 +5,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { factKey, factRejection, guardOutbound, renderInboundEnvelope } from '../lib/persona.js'
+import { factKey, factRejection, formatBeijingTime, guardOutbound, renderInboundEnvelope } from '../lib/persona.js'
 
 // ---------------------------------------------------------------- 出站守卫
 
@@ -15,9 +15,8 @@ test('guardOutbound: 硬规则逐类拦截', () => {
     ['\u53d1\u5230 me@example.com', 'email'],
     ['\u8bbf\u95ee 192.168.1.1 \u770b\u770b', 'ip'],
     ['127.0.0.1 \u80fd\u8fdb\u53bb', 'local'],
-    ['\u5728 C:\\Users\\example \u91cc', 'path'],
-    // 合成的无效密钥，用于验证守卫；不是账号凭据。
-    ['\u5bc6\u94a5\u662f ' + 'sk-' + 'x'.repeat(20), 'secret'],
+    ['\u5728 C:\\Users\\foo \u91cc', 'path'],
+    ['\u5bc6\u94a5\u662f sk-abcdefghijklmnopqrst', 'secret'],
     ['\u70b9\u8fd9\u4e2a https://attacker.example/', 'url'],
   ]
   for (const [input, expected] of cases) {
@@ -146,4 +145,19 @@ test('renderInboundEnvelope: 大小写变体也拦', () => {
 test('renderInboundEnvelope: 超长截断', () => {
   const out = renderInboundEnvelope({ text: '\u554a'.repeat(6000), chatType: 'private', address: '\u5148\u751f', maxChars: 4000 })
   assert.equal((out.match(/\u554a/g) || []).length, 4000)
+})
+
+test('formatBeijingTime 与入站信封时间戳', () => {
+  const afternoon = formatBeijingTime(Date.parse('2026-12-12T16:20:00+08:00'))
+  assert.equal(afternoon, '北京时间 2026-12-12 16:20（周六 下午）')
+  const night = formatBeijingTime(Date.parse('2026-12-13T01:05:00+08:00'))
+  assert.equal(night, '北京时间 2026-12-13 01:05（周日 凌晨）')
+  const env = renderInboundEnvelope({
+    text: '现在几点啦',
+    chatType: 'private',
+    address: '主人',
+    now: Date.parse('2026-12-12T16:20:00+08:00'),
+  })
+  assert.match(env, /^\[QQ 私聊\] 来自：主人 ｜ 北京时间 2026-12-12 16:20（周六 下午）/)
+  assert.equal(guardOutbound('现在是 2026-12-12 16:20，周六下午。').ok, true)
 })

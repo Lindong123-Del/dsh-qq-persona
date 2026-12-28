@@ -1,13 +1,13 @@
 # dsh-qq-persona
 
-**把 DeepSeek Harness 里的同一个角色接进 QQ 私聊。** 通过 AstrBot 与 NapCat 收发消息，用按联系人隔离的记忆、恢复卡和封存日记维持连续性；性格完全由使用者自己写的 `self.card.md` 决定。
+**把 DeepSeek Harness 里的同一个角色直连接进 QQ。** v2.0 通过内置 OneBot v11 反向 WebSocket 与 HTTP 客户端直接对接 [NapCat](https://github.com/NapNeko/NapCatQQ)（不再需要 AstrBot 中间层），用按联系人/群隔离的记忆、恢复卡和封存日记维持连续性；性格完全由使用者自己写的 `self.card.md` 决定。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Version](https://img.shields.io/badge/version-2.0.0-blue)](CHANGELOG.md)
 [![Node.js](https://img.shields.io/badge/Node.js-%E2%89%A522.13-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
-[![AstrBot](https://img.shields.io/badge/AstrBot-%E2%89%A54.16-blue)](https://github.com/AstrBotDevs/AstrBot)
-[![Tests](https://img.shields.io/badge/tests-64%20passed-brightgreen)](test/)
+[![Tests](https://img.shields.io/badge/tests-80%20passed-brightgreen)](test/)
 
-> **English:** dsh-qq-persona bridges a DeepSeek Harness persona agent to QQ private chats via AstrBot and NapCat. Each contact gets isolated memory and a short recovery card; long sessions are compacted in place with DSH's native `/compact`. Journals are sealed and only publish a constrained mood/energy state. The persona itself is always yours to write — this repository ships no character, account, or conversation data.
+> **English:** See [README.en.md](README.en.md). `dsh-qq-persona` v2.0 directly bridges a DeepSeek Harness persona agent to QQ via NapCat (OneBot v11 reverse WebSocket + HTTP) with no AstrBot layer. It provides isolated private/group memory, recovery cards with in-place native `/compact`, sealed journals, master control commands, natural-language reminders, and a local loopback Web dashboard. This repository ships no character, account, or conversation data.
 
 > **声明：本项目仅供个人使用与学习研究，不提供任何商业服务或托管服务。** 请勿用于商业运营、批量账号、群发营销、冒充他人或其他违反平台规则的用途。详见 [合规与免责](#合规与免责)。
 
@@ -15,51 +15,53 @@
 
 ## 这是什么
 
-一个 DSH 插件 + 一个 AstrBot 桥接插件，让本机的 DSH 角色用 QQ 私聊同一个人的身份持续对话：
+一个独立的 DeepSeek Harness（DSH）插件，直接接管 NapCat 的 OneBot v11 连接，服务从 3 个精简为 2 个（DSH + NapCat）：
 
 ```text
-QQ 客户端  ⇄  NapCat (OneBot)  ⇄  AstrBot  ⇄  dsh-qq-persona  ⇄  DeepSeek Harness
-   用户           机器人 QQ 登录        桥接插件         HTTP 入站 (:3188)       模型 + 记忆
+QQ / NapCat ──OneBot v11 反向 WS (:6199/ws)──▶ dsh-qq-persona ──▶ DSH persona agent
+            ◀──OneBot HTTP (:5700)────────────  (:3188 控制台与 /health)
 ```
 
 所有服务默认跑在同一台 Windows 机器、同一个系统账户下，只监听 `127.0.0.1`。
 
-### 核心特性
+### v2.0 核心特性
 
 | 特性 | 说明 |
 |---|---|
+| **直连 NapCat，无需 AstrBot** | 零第三方依赖 RFC 6455 反向 WS 服务端直接接管 NapCat 连接，数据与旧版 `~/.dsh/qq-bridge/` 100% 兼容 |
 | **同一角色跨会话连续** | 稳定性格来自你自己的 `self.card.md`；重启或换会话后仍从同一角色继续 |
-| **按联系人隔离的记忆** | 事实库 / 近期窗口 / 恢复卡都按 `umo` 分区，一个联系人的经历不会漏进另一个人的上下文 |
-| **恢复卡** | 压缩前回答四个问题：未完事项、当前关系、上次聊到、相处方式 |
-| **同会话原生压缩** | 达到 `contextMaxTokens` 先写恢复卡，再调用宿主 `/compact`，不悄悄换会话 |
-| **封存日记** | 日记正文留在本地封存区；跨到下一次聊天的只有受控的心情、精力、表达倾向（约 24 小时） |
-| **传输层身份授权** | 主人身份只看 QQ 号的传输层事实，聊天里自称「主人」不会获得权限 |
-| **出站守卫** | 手机号、邮箱、链接、本机路径、密钥等默认拦截，不经模型判断 |
-| **审计留痕** | 出站与关键事件写 `audit.ndjson`，便于事后核对 |
-| **可选能力（默认关闭）** | QQ 空间发布、主动私聊、表情包发送，需自行开启并配置 |
+| **按联系人 / 群隔离的记忆** | 本地 BM25 + 字符 n-gram 混合检索与阶段摘要召回，预留可选 Embedding 接口（异常自动静默回退本地） |
+| **恢复卡与空闲原生压缩** | 接近预算空闲时提前保存恢复卡并调用宿主 `/compact`，保持同一 session；连续聊天保留回复前兜底 |
+| **主人控制指令** | 仅主人私聊生效，传输层直接拦截不污染记忆：`!status`、`!stop`、`!panic`、`!resume`、`!model`、`!compact`、`!remind` |
+| **分场景模型热切换** | 支持独立配置 `groupModel` / `proactiveModel` / `compactModel`，可通过 `!model` 或控制台实时切换 |
+| **本地 Web 控制台** | 挂在 `http://127.0.0.1:3188/`（强制回环 Host + CSRF 校验），可管理急停、模型、提醒、记忆、日记、表情包与审计日志 |
+| **自然语言提醒** | 主人私聊支持 `reminder_set` / `reminder_list` / `reminder_cancel`，支持一次性与每天/每周周期提醒 |
+| **封存日记与状态继承** | 日记正文留在本地封存区，自动跨会话继承受控的心情/精力/表达倾向（约 24 小时）；主人按需回看默认关闭 |
+| **戳一戳自然回应** | 白名单私聊与群聊被戳时带冷却（默认 60 秒）自然回应 |
+| **传输层授权与出站守卫** | 主人身份只由 `master_uin` 与传输层 QQ 号比对决定；手机号、邮箱、链接、本机路径、密钥默认拦截并写 `audit.ndjson` |
+| **可选能力（默认关闭）** | 白名单群聊、自主找主人开聊、QQ 空间发布、主动私聊、表情包发送与收藏、日记回看，均需自行开启 |
 
 ## 目录结构
 
 ```text
 dsh-qq-persona/
-├── lib/                     DSH 插件核心：入站服务、记忆、连续性、人格守卫
-├── astrbot_plugin_dsh/      配套 AstrBot 桥接插件（人格模式）
-├── cordis.patch.yml         插件默认配置：先填 provider / model
+├── lib/                     DSH 插件核心（OneBot 直连、控制指令、控制台、提醒、记忆、群聊、守卫等）
+├── cordis.patch.yml         插件空白默认配置：先填 provider / model
 ├── examples/                空白密钥配置、通用人设、短期状态示例
-├── templates/               日记与恢复卡提示模板
-├── scripts/                 Windows 桌面启动器、记忆维护 CLI、表情包生成
-├── test/                    64 项自动测试
-├── docs/                    性格与续聊机制说明
-├── 安装与使用说明.md         ⭐ 第一次安装从这里开始
+├── templates/               日记、私聊恢复卡、群聊卡与群恢复卡模板
+├── scripts/                 Windows 桌面启动器、记忆维护 CLI、视觉预览与表情包生成
+├── test/                    77 项 Node 自动测试 + 3 项 Python 视觉测试
+├── docs/                    性格与续聊、短句/主动/群聊、表情包收藏说明
+├── 安装与使用说明.md         ⭐ 第一次安装或从 0.11.x 升级从这里开始
 └── 脱敏说明.md              隐私边界与本仓库存放内容说明
 ```
 
 ## 快速开始
 
-完整步骤（含 DSH、AstrBot、NapCat 的安装与联调、排障表）见 **[安装与使用说明.md](安装与使用说明.md)**。最小路径：
+完整步骤（含 DSH、NapCat 的安装与配置、从 0.11.x 升级、排障表）见 **[安装与使用说明.md](安装与使用说明.md)**。最小路径：
 
 ```powershell
-# 1. 填配置：把两个占位符替换成 DSH 里已配置的 ID（不要填 API key，也不要填界面显示名）
+# 1. 填配置：把 cordis.patch.yml 中的占位符替换成 DSH 里已配置的 ID（不要填 API key，也不要填界面显示名）
 #    provider: YOUR_DSH_PROVIDER_ID / model: YOUR_MODEL_ID
 
 # 2. 初始化自己的身份文件与人设
@@ -69,35 +71,50 @@ Copy-Item '.\examples\secrets.example.json'  (Join-Path $personaDataRoot 'secret
 Copy-Item '.\examples\self.card.example.md'  (Join-Path $personaDataRoot 'self\self.card.md')
 Copy-Item '.\examples\self.example.json'     (Join-Path $personaDataRoot 'self\self.json')
 
-# 3. 以 link: 方式装进 DSH，然后重启 DSH
+# 3. 填写 ~/.dsh/qq-bridge/secrets.json 中的 master_uin、bot_uin、napcat_http_token、napcat_ws_token
+
+# 4. 以 link: 方式装进 DSH，然后重启 DSH
 dsh plugin --profile desktop add "link:D:/path/to/dsh-qq-persona"
 
-# 4. 确认插件已加载（只证明加载成功，不代表模型和 QQ 也通了）
+# 5. 确认插件已加载（只证明加载成功，不代表模型和 QQ 也通了）
 Invoke-RestMethod 'http://127.0.0.1:3188/health'
 ```
 
-然后把 `astrbot_plugin_dsh/` 整个目录复制到 AstrBot 的 `data/plugins/`，保持 `persona_mode: true`，并让 NapCat 的反向 WebSocket 连到 AstrBot。
+然后在 NapCat 中配置：
+- **OneBot v11 反向 WebSocket 客户端**：连接 `ws://127.0.0.1:6199/ws`，Token 与 `secrets.json` 的 `napcat_ws_token` 一致；
+- **OneBot v11 HTTP 服务器**：监听 `127.0.0.1:5700`，Token 与 `secrets.json` 的 `napcat_http_token` 一致。
 
-用**你自己的主号**给机器人发普通私聊，不需要任何前缀。
+用**你自己的主号**给机器人发普通私聊即可，不需要任何前缀；也可以在浏览器打开 `http://127.0.0.1:3188/` 使用本地 Web 控制台。
+
+## 主人控制指令
+
+仅主人私聊生效，传输层直接拦截，不进入对话历史与记忆：
+
+- `!status`：查看 WS / QQ 在线状态、急停状态、当前分场景模型、会话轮数与压缩健康度
+- `!stop`：中止当前正在生成的回复与维护任务
+- `!panic` / `!resume`：全局急停与恢复（持久化）
+- `!model [private|group|proactive|compact|all] [provider/model|reset]`：查看或热切换模型
+- `!compact`：立即保存恢复卡并执行原生 `/compact`
+- `!remind [list|del <id>|clear]`：查看或取消待触发提醒
 
 ## 配置要点
 
 | 位置 | 填什么 |
 |---|---|
 | `cordis.patch.yml` | `provider` / `model`：DSH 中的实际 ID；`allowUsers` 空表即只允许 `master_uin` |
-| `~/.dsh/qq-bridge/secrets.json` | `master_uin`（你自己的 QQ 号）、`napcat_http_token`（你自己设的 NapCat token） |
+| `~/.dsh/qq-bridge/secrets.json` | `master_uin`（你的 QQ 号）、`bot_uin`（机器人 QQ 号）、`napcat_http_token`、`napcat_ws_token`（与 NapCat 对应配置一致） |
 | `~/.dsh/qq-bridge/self/self.card.md` | 角色的名字、气质、表达习惯、边界——**性格由你设定** |
 | `~/.dsh/qq-bridge/self/self.json` | 初始心情、精力、活泼程度 |
-| AstrBot 插件配置 | `persona_mode: true`，`allow_users` 与 DSH 侧名单保持一致，`allow_groups: []` |
 
-详细字段见 [安装与使用说明.md](安装与使用说明.md) 与 [docs/continuity-template.md](docs/continuity-template.md)。
+详细字段与高级功能见 [安装与使用说明.md](安装与使用说明.md)、[docs/continuity-template.md](docs/continuity-template.md)、[docs/conversation.md](docs/conversation.md) 与 [docs/sticker-collection.md](docs/sticker-collection.md)。
 
 ## 隐私与安全设计
 
-- **不采集**：仓库不含任何真实 QQ 号、联系人名单、API key、聊天记录、记忆库、日记或媒体文件。
-- **本地优先**：入站服务只监听 `127.0.0.1`；密钥与数据都留在本机 `~/.dsh` 下。
-- **最小发布**：日记正文不出封存区，跨联系人的只有受控状态字段，没有「任意日记摘要」这种外泄通道。
-- **默认保守**：QQ 空间仅自己可见、主动私聊与表情包默认关闭、群聊未开放。
+- **不采集**：仓库不含任何真实 QQ 号、群号、联系人名单、API key、聊天记录、记忆库、日记或媒体文件。
+- **本地优先**：健康检查、Web 控制台与 OneBot 反向 WS 只监听 `127.0.0.1`；密钥与数据都留在本机 `~/.dsh` 下。
+- **控制台防 CSRF**：本地控制台强制校验回环 `Host` 与 `X-DSH-Dashboard` 请求头。
+- **最小发布与隔离**：日记正文不出封存区；私聊、群聊、不同联系人之间记忆严格隔离。
+- **默认保守**：群聊、QQ 空间（仅自己可见）、主动私聊、自主开聊、表情包、日记回看均默认关闭。
 - **出站守卫**：联系方式、链接、本机路径、密钥默认被拦，不依赖模型自觉。
 
 安全问题的报告方式见 [SECURITY.md](SECURITY.md)。
@@ -105,19 +122,19 @@ Invoke-RestMethod 'http://127.0.0.1:3188/health'
 ## 已知限制
 
 - 只在 **Windows + 同机同账户** 的布局下验证过；Docker、分机、多账户部署需自行处理网络与共享路径。
-- 启动器里有几处固定端口检查（`3188`/`6185`/`6199`/`6099`/`5700`），改端口要同步改脚本。
-- 自动整理会额外产生模型请求：保存恢复卡与 `/compact` 各需一次生成，实际成本要用真实用量核对。
+- 启动器默认检查固定端口（`3188`/`6199`/`6099`/`5700`），改动端口需保持配置一致。
+- 自动整理与可选功能（日记、提醒润色、自主开聊、视觉理解）会产生额外模型请求，实际成本请按模型用量观察。
 - 本仓库未在干净机器上做过端到端 QQ 登录验证；使用者需自行完成软件安装与联调。
 
 ## 开发与测试
 
 ```bash
-npm test        # 64 项自动测试
+npm test                 # 77 项 Node 自动测试（Windows 路径测试需在 Windows 运行）
+npm run test:vision      # 3 项 Python 视觉预览测试（需 Pillow）
+npm run memory -- umos   # 本机记忆维护 CLI
 ```
 
 需要支持 `node:sqlite` 的 Node.js（建议 22.13+）。测试里的手机号、`example` 路径和假密钥都是守卫测试夹具，不是真实数据。
-
-AstrBot 桥依赖 AstrBot 运行环境；表情包生成脚本另需 Pillow。
 
 贡献方式见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
@@ -125,7 +142,7 @@ AstrBot 桥依赖 AstrBot 运行环境；表情包生成脚本另需 Pillow。
 
 **本项目仅供个人使用与学习研究。** 它不是产品，不提供商业服务、托管服务或任何形式的支持承诺。
 
-- 本项目仅为个人自托管的助手接入口，用于学习 DSH 插件开发、AstrBot 桥接与 OneBot 协议实践。
+- 本项目仅为个人自托管的助手接入口，用于学习 DSH 插件开发与 OneBot 协议实践。
 - QQ 账号自动化可能违反腾讯的服务条款，账号被限制、封禁的风险由使用者自行承担。使用前请自行确认所在地区的法律法规与平台规则。
 - 禁止用于商业运营、批量账号、群发营销、冒充他人、骚扰或任何侵犯他人权益的用途；出站守卫只做兜底，不替代使用者的判断。
 - 请只在自己的账号、自己的设备上使用；不要部署成面向他人的公开服务。
@@ -137,15 +154,12 @@ AstrBot 桥依赖 AstrBot 运行环境；表情包生成脚本另需 Pillow。
 
 | 项目 | 在此处的作用 |
 |---|---|
-| **[AstrBot](https://github.com/AstrBotDevs/AstrBot)** | QQ / OneBot 机器人框架。本项目的人格模式桥以它的插件系统为基础，依赖它的消息事件、配置与生周期管理 |
-| **[NapCat](https://github.com/NapNeko/NapCatQQ)** | 基于 NTQQ 的 OneBot 协议实现。负责 QQ 登录与消息收发，是整条链路的最下游，也是本项目的 HTTP 状态检查与 QQ 空间功能的依赖 |
-| **[CCYellowStar2/astrbot_plugin_dsh](https://github.com/CCYellowStar2/astrbot_plugin_dsh)** | AstrBot 桥接部分的原始实现。本仓库的人格模式副本在其基础上修改，MIT 版权声明已保留 |
+| **[NapCat](https://github.com/NapNeko/NapCatQQ)** | 基于 NTQQ 的 OneBot v11 协议实现。负责 QQ 登录与消息收发，通过反向 WS 与 HTTP API 与本插件直连 |
+| **[CCYellowStar2/dsh-astrbot-ingress](https://github.com/CCYellowStar2/astrbot_plugin_dsh)** | 早期 DSH 桥接设计的上游来源，MIT 版权声明已完整保留 |
 | **DeepSeek Harness（DSH）** | 本插件作为它的 bundle 运行，使用其会话、原生 `/compact` 与插件机制 |
 
-如果这些项目对你有帮助，请优先给它们点 star——这个仓库的绝大部分能力来自上游。
+如果这些项目对你有帮助，请优先给它们点 star。
 
 ## 许可证
 
-MIT，见 [LICENSE](LICENSE)。
-
-AstrBot 桥接部分基于 [CCYellowStar2/astrbot_plugin_dsh](https://github.com/CCYellowStar2/astrbot_plugin_dsh) 修改；DSH 插件部分亦源自 CCYellowStar2 的桥接实现。上游版权声明已完整保留。本仓库不设置上游自动更新源，市场更新不会覆盖本地修改。
+MIT，见 [LICENSE](LICENSE)。上游版权声明已完整保留。

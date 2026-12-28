@@ -1,61 +1,98 @@
 # 空白配置：安装前填写你自己的 provider / model。
-# 本文件是插件的 DSH bundle patch，不是完整的 profile 配置。
+# 本文件是插件的 DSH bundle patch（v2.0：直连 NapCat OneBot v11 反向 WS + HTTP，无需 AstrBot），不是完整的 profile 配置。
 - insert:
     - id: dsh-qq-persona
       name: dsh-qq-persona
       config:
+        # 本机健康检查与本地 Web 控制台（仅监听 127.0.0.1）
         host: 127.0.0.1
         port: 3188
+        # OneBot v11 反向 WS 服务端（直接接管 NapCat 连接 ws://127.0.0.1:6199/ws）
+        wsHost: 127.0.0.1
+        wsPort: 6199
+        wsPath: /ws
+        # NapCat 本机 HTTP 服务（发消息 / 图片 / get_msg / QQ 空间）
+        napcatApiUrl: http://127.0.0.1:5700
+        # 私聊与白名单群聊隔离会话（群聊默认关闭）
         allowPrivate: true
         allowGroup: false
-        maxBodyBytes: 262144
-        maxMessageChars: 1200
         # 必填：DSH 中已配置的 provider ID 和 model ID。API key 在 DSH 中自行配置。
+        # 可选按场景覆盖（留空即继承主模型，也可在主人私聊用 !model 切换）
         provider: YOUR_DSH_PROVIDER_ID
         model: YOUR_MODEL_ID
+        groupModel: ""
+        proactiveModel: ""
+        compactModel: ""
+        # 人格名与称呼（请与 self.card.md 保持一致）
         personaName: QQ 伙伴
+        groupNames:
+          - QQ 伙伴
         addressContact: 先生
         addressMaster: 主人
+        # 自我卡与凭证路径（相对 DSH_HOME）
         selfCardPath: qq-bridge/self/self.card.md
         selfModelPath: qq-bridge/self/self.json
         masterSecretsPath: qq-bridge/secrets.json
-        # 空表只允许 secrets.json 的 master_uin；其他联系人需分别加入两端名单。
+        # 空表只允许 secrets.json 的 master_uin；其他联系人/群聊需手动加入白名单。
         allowUsers: []
         allowGroups: []
+        groupCardPath: ""
+        groupContextEnabled: true
+        # 记忆与审计（本地 BM25 + n-gram 混合检索；填 embeddingApiUrl/Model 可开启语义召回）
         memoryDir: qq-bridge/memory
-        auditPath: qq-bridge/audit.ndjson
         memoryDbPath: qq-bridge/memory.sqlite
         memoryRecentDays: 7
         memoryRecentLimit: 50
         memoryRenderChars: 1800
         memoryPromptChars: 1400
         memoryRecentRenderLimit: 8
+        embeddingApiUrl: ""
+        embeddingModel: ""
+        embeddingTimeoutMs: 4000
+        auditPath: qq-bridge/audit.ndjson
+        # 上下文自动压缩（80% 空闲 60s 提前整理；100% 回复前兜底）
         contextAutoCompact: true
         contextMaxTokens: 12000
         contextMaxTurns: 12
-        # 对外发布功能默认关闭；启用前配置自己的 NapCat HTTP token。
+        contextIdleMs: 60000
+        recoveryTemplatePath: ""
+        # 对外发布功能默认关闭；QQ 空间可见范围默认 64（仅自己可见），4 为好友可见。
         qzoneEnabled: false
-        qzoneApiUrl: http://127.0.0.1:5700
         qzoneUgcRight: 64
         qzoneMaxChars: 500
         qzoneDailyLimit: 1
         qzoneStatePath: qq-bridge/qzone-state.json
-        # 私人日记会产生模型调用；不需要时设为 false。
+        # 私人日记（仅主人私聊自写；不需要时设为 false）
         journalEnabled: true
-        journalHour: 0
-        journalMinute: 0
+        journalSelfWrite: true
         journalPublishState: true
-        journalTemplatePath: ''
-        recoveryTemplatePath: ''
+        journalRecallEnabled: false
+        # 图片与表情包（本仓库不附带任何媒体；生成或准备表情包后再开启）
         inboundMediaDir: qq-bridge/media/inbound
         inboundImageMaxMb: 5
         inboundImageMaxCount: 4
-        # 本仓库不附带任何媒体；生成自己的表情包后再开启。
+        enablePythonPreview: true
         stickerEnabled: false
+        stickerCollectEnabled: false
+        stickerShareCollected: false
         stickerDir: qq-bridge/stickers
         stickerCooldownSec: 30
         stickerDailyLimit: 20
         stickerStatePath: qq-bridge/sticker-state.json
         stickerMaxBytes: 524288
+        # 主动私聊（默认关闭；开启后仅主人指令触发，目标在 secrets.json 的 outbound_friends）
         privateSendEnabled: false
         privateSendDailyLimit: 5
+        # 分条气泡停顿
+        replyPauseMinMs: 600
+        replyPauseMaxMs: 1400
+        # 自主找主人开聊（默认关闭；北京时间 09:00-23:00）
+        proactiveEnabled: false
+        proactiveIdleHours: 2
+        proactiveDailyLimit: 2
+        # 戳一戳自然回应（冷却防刷屏）
+        pokeEnabled: true
+        pokeCooldownSec: 60
+        # 主人私聊提醒与本地 Web 控制台
+        remindersEnabled: true
+        dashboardEnabled: true

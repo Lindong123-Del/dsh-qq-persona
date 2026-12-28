@@ -215,3 +215,66 @@ test('memory: 日记只发布受控心情状态，正文与任意摘要不能跨
     assert.match(store.journalRead()[0].text, /另一天/)
   })
 })
+
+test('memory: 向量缓存命中且 consolidate 会清理过期与超量 memory_events', async () => {
+  await withStore(async (store) => {
+    const now = Date.now()
+    store.writeFacts('u', ['养了一只叫年糕的猫'], { importance: 4, now })
+    const first = store.render('u', { query: '年糕', now })
+    assert.match(first, /叫年糕的猫/)
+    assert.ok(store._vecCache.size >= 1)
+    const oldTs = now - 120 * DAY
+    store.db.prepare('INSERT INTO memory_events(ts, umo, event, detail) VALUES (?, ?, ?, ?)').run(oldTs, 'u', 'old-event', null)
+    const result = store.consolidate(now)
+    assert.ok(result.eventsDeleted >= 1)
+    const remainingOld = store.db.prepare('SELECT COUNT(*) AS n FROM memory_events WHERE event = ?').get('old-event').n
+    assert.equal(remainingOld, 0)
+  })
+})
+
+test('memory: BM25、摘要检索与可选 Embedding（失败自动回退本地）', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'dsh-memory-emb-'))
+  let failEmbed = false
+  const fakeEmbedder = {
+    model: 'fake-emb-v1',
+    async embed(texts) {
+      if (failEmbed) throw new Error('offline')
+      return texts.map((t) => {
+        const sleepTopic = /失眠|睡不着|熬夜/.test(t) ? 1 : 0
+        const catTopic = /猫|年糕/.test(t) ? 1 : 0
+        return Float32Array.from([sleepTopic, catTopic, 0.1])
+      })
+    },
+  }
+  const store = new MemoryStore({ dbPath: join(dir, 'memory.sqlite'), embedder: fakeEmbedder }).open()
+  try {
+    const now = Date.now()
+    store.writeFacts('legacy:FriendMessage:88888', ['作息偏晚、最近经常熬夜睡不着'], { importance: 3, now })
+    store.writeFacts('legacy:FriendMessage:88888', ['喜欢看科幻电影'], { importance: 4, now })
+    // 即使存在恢复卡，按需 memory_read 仍能检索匹配的历史阶段摘要。
+    store.recoveryWrite('legacy:FriendMessage:88888', { relationship: '熟悉', topic: '今天聊电影', interaction: '自然', pending: [] })
+    const old = now - 15 * DAY
+    store.recordEpisode('legacy:FriendMessage:88888', 'user', '上次去云南大理旅行看洱海', null, { now: old })
+    store.rollupSummaries({ now, windowDays: 7 })
+
+    // 1) 同义词“失眠”通过可选 Embedding 命中“熬夜睡不着”
+    const semText = await store.renderAsync('legacy:FriendMessage:88888', { query: '晚上失眠了', includeRecent: true, now })
+    assert.match(semText, /熬夜睡不着/)
+
+    // 2) 阶段摘要在大理查询下被召回（不被恢复卡遮蔽）
+    const sumText = await store.renderAsync('legacy:FriendMessage:88888', { query: '大理洱海', includeRecent: true, now })
+    assert.match(sumText, /相关阶段记忆/)
+    assert.match(sumText, /大理/)
+
+    // 3) Embedding 故障时静默回退纯本地混合分
+    failEmbed = true
+    const fallbackText = await store.renderAsync('legacy:FriendMessage:88888', { query: '科幻电影', includeRecent: true, now })
+    assert.match(fallbackText, /科幻电影/)
+
+    // 4) 按尾号无缝续接旧 UMO
+    assert.equal(store.findExistingUmoByTail('88888'), 'legacy:FriendMessage:88888')
+  } finally {
+    store.close()
+    await rm(dir, { recursive: true, force: true })
+  }
+})

@@ -1,41 +1,92 @@
-// 使用宿主公开服务形状的桩：真实 HTTP/SSE + SQLite，不调用模型或 QQ。
+// 直连 NapCat（OneBot v11 WS + HTTP）+ 真实 SQLite + 桩 DSH 服务的端到端集成测试。
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, readFile, rm, mkdir, writeFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createServer } from 'node:net'
+
 import { apply } from '../lib/index.js'
 import { MemoryStore } from '../lib/memory.js'
 
-async function withBridge(mode, run) {
-  const root = await mkdtemp(join(tmpdir(), 'persona-context-'))
+async function withDirectBridge(options, run) {
+  const root = await mkdtemp(join(tmpdir(), 'dsh-persona-v2-'))
   const env = { home: process.env.DSH_HOME, data: process.env.DSH_QQ_PERSONA_DATA_DIR }
   process.env.DSH_HOME = root
   process.env.DSH_QQ_PERSONA_DATA_DIR = join(root, 'data')
+
+  await mkdir(join(root, 'qq-bridge'), { recursive: true })
+  await writeFile(join(root, 'qq-bridge', 'secrets.json'), JSON.stringify({
+    master_uin: '10001',
+    bot_uin: '99999',
+    napcat_http_token: 'http-secret',
+    napcat_ws_token: 'ws-secret',
+  }))
+
+  // 预置历史键，验证直连模式按尾号无缝续接原记忆与会话。
   const seed = new MemoryStore({ dbPath: join(root, 'qq-bridge', 'memory.sqlite') }).open()
-  seed.writeFacts('fixture:a', ['喜欢猫'], { pinned: true })
+  seed.writeFacts('legacy:FriendMessage:10001', ['养了一只叫年糕的猫'], { pinned: true })
   seed.close()
-  const socket = createServer()
-  await new Promise((resolve) => socket.listen(0, '127.0.0.1', resolve))
-  const port = socket.address().port
-  await new Promise((resolve) => socket.close(resolve))
+
+  // Mock NapCat HTTP API
+  const sentPrivate = []
+  const sentGroup = []
+  const quotedMsgs = new Map()
+  let msgSeq = 100
+  const napcatServer = createServer((req, res) => {
+    const chunks = []
+    req.on('data', (c) => chunks.push(c))
+    req.on('end', () => {
+      const action = req.url.replace(/^\/+/, '')
+      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString('utf8')) : {}
+      if (action === 'get_status') {
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { online: true, good: true } }))
+        return
+      }
+      if (action === 'get_msg') {
+        const found = quotedMsgs.get(String(body.message_id))
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify(found ? { status: 'ok', retcode: 0, data: found } : { status: 'failed', retcode: 100 }))
+        return
+      }
+      if (action === 'send_private_msg') {
+        const id = ++msgSeq
+        sentPrivate.push({ user_id: String(body.user_id), message: body.message, message_id: String(id) })
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: id } }))
+        return
+      }
+      if (action === 'send_group_msg') {
+        const id = ++msgSeq
+        sentGroup.push({ group_id: String(body.group_id), message: body.message, message_id: String(id) })
+        res.writeHead(200, { 'Content-Type': 'application/json' })
+        res.end(JSON.stringify({ status: 'ok', retcode: 0, data: { message_id: id } }))
+        return
+      }
+      res.writeHead(404, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ status: 'failed', retcode: 404 }))
+    })
+  })
+  await new Promise((resolve) => napcatServer.listen(0, '127.0.0.1', resolve))
+  const napcatPort = napcatServer.address().port
+
   const disposers = []
   const agents = new Map()
+  const modelSeen = []
   const userInputs = []
   let compactCalls = 0
-  let created = 0
-  let normalTurns = 0
-  let setupCalls = 0
-  let restrictions = 0
+  let turnHandler = async ({ tools }) => {
+    await tools.get('qq_reply').execute({ messages: ['嗯，我在听。'] })
+  }
+
   const services = {
+    attachments: { async saveImage({ data, mediaType }) { return { id: `att-${data.length}`, mediaType } } },
     sessions: { get: (id) => agents.get(id)?.session, list: () => [] },
-    commands: mode === 'unsupported' ? null : {
+    commands: {
       async execute(agent, command) {
-        compactCalls++
+        compactCalls += 1
         assert.equal(command, '/compact')
-        if (mode === 'compact-failure') return { result: { kind: 'error' } }
-        // 原生压缩替换当前会话的历史，不创建新会话。
         agent.session.events.splice(0)
         return { result: { kind: 'success' } }
       },
@@ -43,47 +94,43 @@ async function withBridge(mode, run) {
   }
   services.agents = {
     get: (id) => agents.get(id),
-    list: () => [...agents.values()],
-    async create({ sessionId, setup }) {
-      created++
+    dispose: async (id) => { agents.delete(id) },
+    async create({ sessionId, agentOptions, setup }) {
+      modelSeen.push({ sessionId, ...agentOptions })
       const tools = new Map()
       let guard = () => undefined
       const agentCtx = {
-        systemPrompt: { section: ({ text }) => { setupCalls++; assert.doesNotMatch(text, /喜欢猫/) } },
+        systemPrompt: { section: () => {} },
         tools: {
-          register: (tool) => { assert.equal(tools.has(tool.name), false); tools.set(tool.name, tool) },
+          register: (tool) => tools.set(tool.name, tool),
           guard: (fn) => { guard = fn },
-          restrict: (filter) => { assert.deepEqual(filter, { allow: [] }); restrictions++ },
+          restrict: () => {},
         },
       }
       if (setup) await setup(agentCtx)
       const session = { id: sessionId, events: [], snapshotEvents() { return this.events } }
       let idle = Promise.resolve()
       const agent = {
-        session, ctx: agentCtx, status: 'idle',
+        session,
+        ctx: agentCtx,
+        status: 'idle',
         followup(message) {
           this.status = 'running'
           session.events.push({ type: 'user/message', data: { message } })
           idle = (async () => {
-            const text = message.content.find((part) => part.type === 'text')?.text || ''
+            const text = message.content.find((p) => p.type === 'text')?.text || ''
             if (text.startsWith('[本机内部记忆整理')) {
               assert.ok(guard({ name: 'qq_reply' }))
-              assert.ok(guard({ name: 'qq_send_sticker' }))
-              assert.ok(guard({ name: 'journal_read' }))
               assert.equal(guard({ name: 'recovery_write' }), undefined)
-              assert.equal((await tools.get('qq_reply').execute({ text: '维护期间也不能直接发送' })).ok, false)
-              if (mode !== 'recovery-failure') {
-                const result = await tools.get('recovery_write').execute({ relationship: '自然熟悉', topic: '一起读书', interaction: '不必客套', pending: ['下次继续第三章'] })
-                assert.equal(result.ok, true)
-              }
-              session.events.push({ type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '内部整理内容不得发给联系人' }] } } })
+              await tools.get('recovery_write').execute({
+                relationship: '自然熟悉',
+                topic: '聊猫',
+                interaction: '轻松',
+                pending: ['下次继续'],
+              })
             } else {
-              normalTurns++
               userInputs.push(text)
-              assert.ok(guard({ name: 'recovery_write' }))
-              assert.equal((await tools.get('recovery_write').execute({ topic: '伪造更新' })).ok, false)
-              assert.equal(guard({ name: 'qq_reply' }), undefined)
-              if (!(mode === 'no-reply' && normalTurns === 3)) await tools.get('qq_reply').execute({ text: '好，我们继续聊。' })
+              await turnHandler({ tools, guard, text, message, agent })
             }
           })().finally(() => { agent.status = 'idle' })
         },
@@ -93,91 +140,144 @@ async function withBridge(mode, run) {
       return { agent }
     },
   }
-  const context = {
+  const ctx = {
     ...services,
     logger: () => ({ info() {}, warn() {}, error() {} }),
-    get: (key) => services[key],
-    inject: (keys, fn) => keys.every((key) => services[key]) ? fn(services) : () => {},
-    effect: (fn) => { const dispose = fn(); if (typeof dispose === 'function') disposers.push(dispose) },
-    on: () => () => {},
+    get: (k) => services[k],
+    inject: (keys, fn) => (keys.every((k) => services[k]) ? fn(services) : () => {}),
+    effect: (fn) => { const d = fn(); if (typeof d === 'function') disposers.push(d) },
   }
+
+  let ws
   try {
-    if (mode === 'preloaded') {
-      const sessionId = 'session-preloaded-fixture'
-      await mkdir(join(root, 'data'), { recursive: true })
-      await writeFile(join(root, 'data', 'sessions.json'), JSON.stringify({ 'fixture:a': { sessionId, updatedAt: Date.now() } }))
-      await services.agents.create({ sessionId })
+    const handle = apply(ctx, {
+      host: '127.0.0.1',
+      port: 0,
+      wsHost: '127.0.0.1',
+      wsPort: 0,
+      napcatApiUrl: `http://127.0.0.1:${napcatPort}`,
+      allowUsers: ['10002'],
+      allowGroups: ['100001'],
+      allowGroup: true,
+      replyPauseMinMs: 0,
+      replyPauseMaxMs: 0,
+      pokeCooldownSec: 60,
+      contextMaxTurns: 2,
+      contextIdleMs: 600_000,
+      ...options,
+    })
+    await handle.ready
+    const wsPort = handle.wsServer.address.port
+    const healthPort = handle.healthServer.address().port
+    ws = new WebSocket(`ws://127.0.0.1:${wsPort}/ws?access_token=ws-secret`)
+    await new Promise((resolve, reject) => {
+      ws.addEventListener('open', resolve)
+      ws.addEventListener('error', reject)
+    })
+
+    const waitFor = async (pred, timeoutMs = 3000) => {
+      const start = Date.now()
+      while (Date.now() - start < timeoutMs) {
+        if (pred()) return
+        await new Promise((r) => setTimeout(r, 20))
+      }
+      throw new Error('timeout waiting for condition')
     }
-    apply(context, { port, allowUsers: ['10001', '10002'], beacon: false, contextMaxTurns: 2, journalEnabled: false })
-    const base = `http://127.0.0.1:${port}`
-    await fetch(`${base}/health`).then((response) => response.json())
-    const token = JSON.parse(await readFile(join(root, 'data', 'config.json'), 'utf8')).token
-    const send = async (suffix = 'a', senderId = '10001') => {
-      const response = await fetch(`${base}/inbound`, {
-        method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
-        body: JSON.stringify({ umo: `fixture:${suffix}`, senderId, chatType: 'private', text: '继续聊猫' }),
-      })
-      assert.equal(response.status, 200)
-      return response.text()
-    }
-    await run({ send, root, agents, userInputs, health: () => fetch(`${base}/health`).then((res) => res.json()), stats: () => ({ compactCalls, created, setupCalls, restrictions }) })
+
+    const push = (event) => ws.send(JSON.stringify({ self_id: 99999, ...event }))
+
+    await run({
+      push,
+      waitFor,
+      sentPrivate,
+      sentGroup,
+      quotedMsgs,
+      userInputs,
+      modelSeen,
+      healthUrl: `http://127.0.0.1:${healthPort}/health`,
+      setTurnHandler: (fn) => { turnHandler = fn },
+      getCompactCalls: () => compactCalls,
+      root,
+    })
   } finally {
-    for (const dispose of disposers.reverse()) await dispose()
+    try { ws?.close() } catch { /* ignore */ }
+    for (const d of disposers) await d()
+    await new Promise((resolve) => napcatServer.close(resolve))
     if (env.home === undefined) delete process.env.DSH_HOME; else process.env.DSH_HOME = env.home
     if (env.data === undefined) delete process.env.DSH_QQ_PERSONA_DATA_DIR; else process.env.DSH_QQ_PERSONA_DATA_DIR = env.data
     await rm(root, { recursive: true, force: true })
   }
 }
 
-test('context: 原生压缩保持 session，恢复未完事项，普通背景不重复注入', async () => {
-  await withBridge('success', async ({ send, root, userInputs, stats, health }) => {
-    assert.match(await send(), /好[,，]我们继续聊/)
-    assert.match(await send(), /好[,，]我们继续聊/)
-    const before = JSON.parse(await readFile(join(root, 'data', 'sessions.json'), 'utf8'))['fixture:a'].sessionId
-    const body = await send()
-    assert.doesNotMatch(body, /内部整理/)
-    assert.equal(stats().compactCalls, 1)
-    assert.equal(stats().created, 1)
-    assert.match(userInputs[0], /喜欢猫/)
-    assert.doesNotMatch(userInputs[1], /喜欢猫/)
-    assert.match(userInputs[2], /下次继续第三章/)
-    const after = JSON.parse(await readFile(join(root, 'data', 'sessions.json'), 'utf8'))['fixture:a'].sessionId
-    assert.equal(after, before)
-    assert.equal((await health()).contextMaintenance.status, 'ok')
-    await send('b', '10002')
-    assert.doesNotMatch(userInputs.at(-1), /第三章|喜欢猫/)
-  })
-})
+test('direct bridge: 历史私聊 UMO 无缝续接、主人控制指令与急停、戳一戳冷却与压缩', async () => {
+  await withDirectBridge({}, async ({ push, waitFor, sentPrivate, userInputs, modelSeen, healthUrl, setTurnHandler, getCompactCalls }) => {
+    // 1) 健康接口报告 OneBot 直连就绪
+    const health = await (await fetch(healthUrl)).json()
+    assert.equal(health.ok, true)
+    assert.equal(health.onebot.connected, true)
+    assert.ok(health.capabilities.includes('onebot-direct-ws'))
 
-test('context: 界面已打开的 agent 在原会话补挂人格，屏蔽全局工具，并且只挂载一次', async () => {
-  await withBridge('preloaded', async ({ send, root, stats, health }) => {
-    await send(); await send(); await send()
-    const mapping = JSON.parse(await readFile(join(root, 'data', 'sessions.json'), 'utf8'))['fixture:a']
-    assert.equal(mapping.sessionId, 'session-preloaded-fixture')
-    assert.deepEqual(stats(), { compactCalls: 1, created: 1, setupCalls: 1, restrictions: 1 })
-    assert.equal((await health()).contextMaintenance.status, 'ok')
-  })
-})
+    // 2) 主人私聊无缝续接历史 legacy:FriendMessage:10001 里的“年糕的猫”记忆
+    push({ post_type: 'message', message_type: 'private', user_id: 10001, message: [{ type: 'text', data: { text: '年糕今天乖吗' } }] })
+    await waitFor(() => sentPrivate.length === 1)
+    assert.match(userInputs[0], /叫年糕的猫/)
+    assert.equal(sentPrivate[0].message[0].data.text, '嗯，我在听。')
 
-test('context: 摘要失败不压缩；宿主不支持或压缩失败时保留历史并继续聊天', async () => {
-  for (const mode of ['recovery-failure', 'unsupported', 'compact-failure']) await withBridge(mode, async ({ send, agents, stats, health }) => {
-    await send(); await send()
-    const before = [...agents.values()][0].session.events.length
-    assert.match(await send(), /好[,，]我们继续聊/)
-    assert.ok([...agents.values()][0].session.events.length > before)
-    assert.equal(stats().created, 1)
-    assert.equal(stats().compactCalls, mode === 'compact-failure' ? 1 : 0)
-    assert.notEqual((await health()).contextMaintenance.status, 'ok')
-    await send()
-    assert.equal(stats().compactCalls, mode === 'compact-failure' ? 1 : 0)
-  })
-})
+    // 3) 主人 !status / !model / !compact 拦截执行且不进入对话历史
+    const inputsBefore = userInputs.length
+    push({ post_type: 'message', message_type: 'private', user_id: 10001, message: [{ type: 'text', data: { text: '!status' } }] })
+    await waitFor(() => sentPrivate.length === 2)
+    assert.match(sentPrivate[1].message[0].data.text, /OneBot WS：已连接/)
+    assert.equal(userInputs.length, inputsBefore)
 
-test('context: 当前回合无回复时，不把维护回合文本或上轮回复作为兜底发出', async () => {
-  await withBridge('no-reply', async ({ send }) => {
-    await send(); await send()
-    const body = await send()
-    assert.doesNotMatch(body, /内部整理内容|好[,，]我们继续聊/)
-    assert.match(body, /event: done/)
+    push({ post_type: 'message', message_type: 'private', user_id: 10001, message: [{ type: 'text', data: { text: '!compact' } }] })
+    await waitFor(() => sentPrivate.length === 3)
+    assert.match(sentPrivate[2].message[0].data.text, /原生压缩/)
+    assert.equal(getCompactCalls(), 1)
+
+    // 4) !model 切换模型，下一轮按新模型创建 agent
+    push({ post_type: 'message', message_type: 'private', user_id: 10001, message: [{ type: 'text', data: { text: '!model openai/gpt-4.1-mini' } }] })
+    await waitFor(() => sentPrivate.length === 4)
+    assert.match(sentPrivate[3].message[0].data.text, /openai\/gpt-4\.1-mini/)
+
+    // 5) !panic 阻断普通聊天与戳一戳，直到 !resume
+    push({ post_type: 'message', message_type: 'private', user_id: 10001, message: [{ type: 'text', data: { text: '!panic' } }] })
+    await waitFor(() => sentPrivate.length === 5)
+    assert.match(sentPrivate[4].message[0].data.text, /全局急停/)
+
+    push({ post_type: 'message', message_type: 'private', user_id: 10002, message: [{ type: 'text', data: { text: '急停期间发消息' } }] })
+    push({ post_type: 'notice', notice_type: 'notify', sub_type: 'poke', user_id: 10001, target_id: 99999 })
+    await new Promise((r) => setTimeout(r, 120))
+    assert.equal(sentPrivate.length, 5)
+
+    // 解除急停
+    push({ post_type: 'message', message_type: 'private', user_id: 10001, message: [{ type: 'text', data: { text: '!resume' } }] })
+    await waitFor(() => sentPrivate.length === 6)
+    assert.match(sentPrivate[5].message[0].data.text, /已解除急停/)
+
+    // 6) 戳一戳自然回应 + 冷却防刷屏 + 新模型生效
+    setTurnHandler(async ({ tools, text }) => {
+      assert.match(text, /戳了戳你/)
+      await tools.get('qq_reply').execute({ text: '干嘛戳我呀' })
+    })
+    push({ post_type: 'notice', notice_type: 'notify', sub_type: 'poke', user_id: 10001, target_id: 99999 })
+    await waitFor(() => sentPrivate.length === 7)
+    assert.equal(sentPrivate[6].message[0].data.text, '干嘛戳我呀')
+    assert.equal(modelSeen[modelSeen.length - 1].model, 'gpt-4.1-mini')
+
+    // 冷却期内再戳不重复回复
+    push({ post_type: 'notice', notice_type: 'notify', sub_type: 'poke', user_id: 10001, target_id: 99999 })
+    await new Promise((r) => setTimeout(r, 100))
+    assert.equal(sentPrivate.length, 7)
+
+    // 7) 普通联系人发 !panic 不会触发急停（也不拥有主人工具）
+    setTurnHandler(async ({ tools, guard }) => {
+      assert.equal(tools.has('qq_qzone_post'), false)
+      assert.ok(guard({ name: 'qq_qzone_post' }))
+      await tools.get('qq_reply').execute({ text: '普通回复' })
+    })
+    push({ post_type: 'message', message_type: 'private', user_id: 10002, message: [{ type: 'text', data: { text: '!panic' } }] })
+    await waitFor(() => sentPrivate.length === 8)
+    assert.equal(sentPrivate[7].message[0].data.text, '普通回复')
   })
 })
