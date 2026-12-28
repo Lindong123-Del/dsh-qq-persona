@@ -2,7 +2,7 @@
 
 ## 报告问题
 
-如果你发现**凭据泄露、权限绕过或数据隔离失效**（例如某个联系人的记忆进入了另一个联系人的上下文），请不要开公开 issue。
+如果你发现**凭据泄露、权限绕过或数据隔离失效**（例如某个联系人的记忆或私聊记录进入了另一个联系人或群聊的上下文），请不要开公开 issue。
 
 - 在仓库的 **Security → Report a vulnerability** 提交（GitHub 私有安全公告），或
 - 私下联系仓库维护者（联系方式见仓库主页）。
@@ -13,19 +13,22 @@
 
 | 版本 | 维护状态 |
 |---|---|
-| 0.11.x | 接收安全报告 |
+| 2.0.x | 接收安全报告 |
+| 0.11.x | 历史版本（已由 2.0.x 取代） |
 
 ## 设计上的安全边界
 
-- 入站 HTTP 服务只监听 `127.0.0.1`，不对外暴露。
-- 主人权限只来自 `secrets.json` 里的 `master_uin` 与传输层 QQ 号比对，聊天内容不能提权。
-- 名单外的私聊被静默忽略；群聊未开放。
+- 健康检查、本地 Web 控制台（`:3188`）与 OneBot 反向 WS（`:6199/ws`）默认只监听 `127.0.0.1`，不对外暴露。
+- 本地 Web 控制台强制校验回环 `Host` 头与 `X-DSH-Dashboard` 请求头以防止跨站请求伪造（CSRF）。
+- OneBot 反向 WS 要求与 `secrets.json` 中的 `napcat_ws_token` 常量时间比对通过后才接受连接。
+- 主人权限只来自 `secrets.json` 里的 `master_uin` 与传输层 QQ 号比对，聊天内容不能提权；主人控制指令（`!status` / `!panic` / `!model` 等）仅主人私聊生效。
+- 名单外的私聊与群聊静默忽略；群聊默认关闭，开启后与私聊记忆、日记、收藏图库严格隔离。
 - 出站守卫在文本离开进程前拦截手机号、邮箱、URL、本机路径与密钥形态。
-- 日记正文不出封存区，跨联系人的只有 `mood` / `energy` / `expression` 三个受控字段。
+- 日记正文不出封存区，自动跨会话继承的只有 `mood` / `energy` / `expression` 三个受控字段；按需回看仅对主人私聊可选开启。
 - 审计写入 `~/.dsh/qq-bridge/audit.ndjson`，默认不包含消息正文。
 
 ## 已知的「不是漏洞」
 
 - 使用者自己把 `secrets.json`、`cordis.patch.yml` 或 `.dsh` 目录打包上传。
-- 使用者主动开启 `privateSendEnabled`、`qzoneEnabled` 后产生的对外行为。
-- 上游依赖（DSH、AstrBot、NapCat、QQ 客户端）自身的安全问题——请向对应项目报告。
+- 使用者主动开启 `allowGroup`、`privateSendEnabled`、`qzoneEnabled`、`proactiveEnabled` 后产生的对外行为。
+- 上游依赖（DSH、NapCat、QQ 客户端）自身的安全问题——请向对应项目报告。

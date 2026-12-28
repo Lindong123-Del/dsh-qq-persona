@@ -14,7 +14,7 @@ $shortcut = $shortcutShell.CreateShortcut($shortcutPath)
 $shortcut.TargetPath = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 $shortcut.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $launcherFile + '"'
 $shortcut.WorkingDirectory = Split-Path -Parent $launcherFile
-$shortcut.Description = '检查并启动 QQ 伙伴所需的 DSH、AstrBot 与 NapCat'
+$shortcut.Description = '检查并启动 QQ 伙伴所需的 DSH 与 NapCat（OneBot 直连）'
 $shortcut.IconLocation = (Join-Path $env:SystemRoot 'System32\shell32.dll') + ',23'
 $shortcut.Save()
 Write-Output $shortcutPath
